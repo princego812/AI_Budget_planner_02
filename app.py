@@ -55,6 +55,16 @@ CURRENCIES = {
     "AUD (A$)": "A$",
 }
 
+INVESTMENT_LINKS = """
+**Official investing education**
+
+- [Investor.gov: Investing basics](https://www.investor.gov/introduction-investing)
+- [Investor.gov: Asset allocation and diversification](https://www.investor.gov/introduction-investing/getting-started/asset-allocation)
+- [Investor.gov: Understanding investment fees](https://www.investor.gov/introduction-investing/general-resources/news-alerts/alerts-bulletins/investor-bulletins/updated)
+- [SEBI Investor: Education resources for India](https://investor.sebi.gov.in/iematerial.html)
+- [SEBI Investor: Factors to consider before investing](https://investor.sebi.gov.in/investment-thingsbeforeinv.html)
+"""
+
 st.markdown(
     """
     <style>
@@ -111,6 +121,7 @@ def db():
         )
         """
     )
+
     return con
 
 
@@ -119,6 +130,7 @@ def setting(con, profile, key, default):
         "SELECT value FROM settings WHERE profile=? AND key=?",
         (profile, key),
     ).fetchone()
+
     return json.loads(row["value"]) if row else default
 
 
@@ -180,6 +192,7 @@ def get_messages(con, profile):
         """,
         (profile,),
     ).fetchall()
+
     return [dict(row) for row in rows]
 
 
@@ -265,21 +278,22 @@ def parse_expenses(text):
 
 
 def finance_only(text):
-    text = text.lower()
-
-    unrelated_request = re.search(
-        r"\b(write|generate|debug|review|explain|teach me)\b"
-        r".{0,55}\b(code|script|program|python|javascript|html|css|app|website|software|essay|poem|recipe|story)\b"
-        r"|\b(build|modify|change)\b.{0,40}\b(app|website|software|script|program)\b",
-        text,
+    """Reject requests for coding, software, or unrelated tasks."""
+    return not re.search(
+        r"\b(write|generate|debug|review|explain|teach me|create|build|modify|change)\b"
+        r".{0,80}\b(code|script|program|python|javascript|html|css|app|website|software|essay|poem|recipe|story)\b",
+        text.lower(),
     )
 
-    finance_terms = re.search(
-        r"expense|spend|budget|income|salary|saving|invest|debt|loan|financial|money|transaction|rent|bill|portfolio|cash flow",
-        text,
-    )
 
-    return not unrelated_request or bool(finance_terms)
+def is_investing_question(text):
+    return bool(
+        re.search(
+            r"invest|investment|mutual fund|\betf\b|\bsip\b|stock market|portfolio|brokerage",
+            text,
+            re.I,
+        )
+    )
 
 
 def build_context(df, income, currency, goal):
@@ -302,10 +316,23 @@ def build_context(df, income, currency, goal):
 
 def answer_finance(prompt, context, history, api_key):
     if genai is None or not api_key:
+        if is_investing_question(prompt):
+            return (
+                "A general starting framework: first cover essential bills, "
+                "build an emergency reserve, and address high-interest debt. "
+                "For money you can leave invested for years, learn about "
+                "diversified, low-cost funds. Choose an asset mix based on "
+                "your time horizon and risk tolerance, and understand fees "
+                "and taxes before investing. Investments can lose value, and "
+                "returns are not guaranteed. This is education, not a "
+                "recommendation to buy a particular product.\n\n"
+                + INVESTMENT_LINKS
+            )
+
         return (
-            "I’ve saved the transactions I could identify. Add a Gemini API key "
-            "in Settings to enable personalized financial Q&A. Your ledger and "
-            "dashboard work without it."
+            "I’ve saved the transactions I could identify. Add a Gemini API "
+            "key in the sidebar to enable personalized financial Q&A. "
+            "Your ledger and dashboard work without it."
         )
 
     client = genai.Client(api_key=api_key)
@@ -325,13 +352,18 @@ def answer_finance(prompt, context, history, api_key):
         contents=contents,
         config={
             "system_instruction": (
-                "You are FinAI, a personal expense tracking and budgeting assistant. "
-                "Answer only personal finance, expense, budget, savings, debt and "
-                "investing education questions. Use the supplied ledger context, "
-                "distinguish facts from estimates, never invent transactions, and "
-                "do not claim to execute transactions. Keep answers clear and concise. "
-                "Avoid guarantees and ask for missing context when needed.\n"
-                + context
+                "You are FinAI, an expense tracker and personal finance "
+                "education assistant. Answer only personal expense tracking, "
+                "budgeting, savings, debt and investing education questions. "
+                "Refuse coding, software, app modification, and unrelated "
+                "requests briefly. Use supplied ledger context; distinguish "
+                "facts from estimates; never invent transactions or claim "
+                "to execute transactions. For investing, explain beginner "
+                "steps, diversification, time horizon, risk, fees, and local "
+                "regulation. Do not promise returns or recommend a specific "
+                "security as personalized advice. Include official learning "
+                "links when relevant. Keep answers clear and concise.\n\n"
+                f"{context}\n\n{INVESTMENT_LINKS}"
             )
         },
     )
@@ -346,10 +378,13 @@ if "profile_id" not in st.session_state:
         st.session_state.profile_id = profile_file.read_text(
             encoding="utf-8"
         ).strip()
+
         if not st.session_state.profile_id:
             raise ValueError("Empty profile ID")
+
     except (OSError, ValueError):
         st.session_state.profile_id = str(uuid.uuid4())
+
         try:
             profile_file.write_text(
                 st.session_state.profile_id,
@@ -357,6 +392,7 @@ if "profile_id" not in st.session_state:
             )
         except OSError:
             pass
+
 
 profile = st.session_state.profile_id
 con = db()
@@ -376,6 +412,7 @@ if "currency_choice" not in st.session_state:
 if "savings_goal" not in st.session_state:
     st.session_state.savings_goal = float(stored_goal)
 
+
 with st.sidebar:
     st.title("💸 FinAI")
     st.caption("Your private money workspace")
@@ -388,19 +425,25 @@ with st.sidebar:
 
     st.divider()
 
-    currency_label = st.selectbox("Currency", list(CURRENCIES))
+    currency_label = st.selectbox(
+        "Currency",
+        list(CURRENCIES),
+        key="currency_choice",
+    )
     currency = CURRENCIES[currency_label]
 
     income = st.number_input(
         "Monthly take-home income",
         min_value=0.0,
         step=100.0,
+        key="income",
     )
 
     goal = st.number_input(
         "Monthly savings goal",
         min_value=0.0,
         step=100.0,
+        key="savings_goal",
     )
 
     st.caption("Saved on this device · SQLite")
@@ -414,6 +457,7 @@ with st.sidebar:
     api_key = st.text_input(
         "Gemini API key",
         type="password",
+        key="api_key",
         help="Optional. Used only for financial Q&A; not stored in the database.",
     )
 
@@ -428,7 +472,12 @@ total = float(df.amount.sum()) if not df.empty else 0.0
 remaining = income - total
 
 saved = (
-    float(df.loc[df.category.isin(["Savings", "Investments"]), "amount"].sum())
+    float(
+        df.loc[
+            df.category.isin(["Savings", "Investments"]),
+            "amount",
+        ].sum()
+    )
     if not df.empty
     else 0.0
 )
@@ -452,7 +501,7 @@ if page == "Overview":
     col4.metric(
         "Savings rate",
         f"{rate:.0%}",
-        help="Based on expenses categorized as Savings or Investments.",
+        help="Based on entries categorized as Savings or Investments.",
     )
 
     st.progress(
@@ -472,7 +521,7 @@ if page == "Overview":
 
         if df.empty:
             st.info(
-                "No expenses yet. Add a transaction or tell FinAI something like "
+                "No expenses yet. Add one under Transactions or tell FinAI "
                 "‘Rent 1200, groceries 340’."
             )
         else:
@@ -494,6 +543,7 @@ if page == "Overview":
                     "category": "Category",
                 },
             )
+
             fig.update_layout(
                 template="plotly_dark",
                 paper_bgcolor="rgba(0,0,0,0)",
@@ -502,25 +552,29 @@ if page == "Overview":
                 yaxis={"categoryorder": "total ascending"},
                 margin=dict(l=0, r=0, t=10, b=0),
             )
+
             st.plotly_chart(fig, use_container_width=True)
 
     with right:
         st.subheader("Recent transactions")
+
+        recent = df[
+            ["spent_on", "description", "category", "amount"]
+        ].head(8).rename(
+            columns={
+                "spent_on": "Date",
+                "description": "Description",
+                "category": "Category",
+                "amount": f"Amount ({currency})",
+            }
+        )
+
         st.dataframe(
-            df[["spent_on", "description", "category", "amount"]]
-            .head(8)
-            .rename(
-                columns={
-                    "spent_on": "Date",
-                    "description": "Description",
-                    "category": "Category",
-                    "amount": f"Amount ({currency})",
-                }
-            ),
+            recent,
             hide_index=True,
             use_container_width=True,
         )
-        st.caption("You control what is stored. Records stay on this device.")
+        st.caption("Your records are stored on this device.")
 
 
 elif page == "Transactions":
@@ -530,12 +584,18 @@ elif page == "Transactions":
         st.subheader("Add an expense")
 
         col1, col2, col3 = st.columns([2, 1, 1])
-        description = col1.text_input("What was it?", placeholder="Groceries")
+
+        description = col1.text_input(
+            "What was it?",
+            placeholder="Groceries",
+        )
+
         amount = col2.number_input(
             f"Amount ({currency})",
             min_value=0.0,
             step=10.0,
         )
+
         category = col3.selectbox("Category", CATEGORIES)
         spent_on = st.date_input("Date", value=date.today())
 
@@ -582,6 +642,7 @@ elif page == "Transactions":
                 f"{row.description} · {currency}{row.amount:,.2f} · {row.spent_on}": row.id
                 for row in df.itertuples()
             }
+
             label = st.selectbox("Select transaction", list(options))
 
             if st.button("Delete selected transaction"):
@@ -607,17 +668,15 @@ elif page == "Transactions":
 elif page == "Ask FinAI":
     st.title("Ask FinAI")
     st.caption(
-        "Expense capture and personal finance questions. "
-        "Other requests are kept out of this assistant."
+        "Add expenses or ask about your budget, savings, debt, and investing."
     )
 
     history = get_messages(con, profile)
 
     if not history:
         greeting = (
-            "Hi! Tell me expenses in plain language "
-            "(for example, ‘Rent 1200 and groceries 340’) "
-            "or ask a question about your budget."
+            "Hi! Enter expenses in plain language, such as "
+            "‘Rent 1200 and groceries 340’, or ask a personal finance question."
         )
         save_message(con, profile, "assistant", greeting)
         con.commit()
@@ -639,11 +698,12 @@ elif page == "Ask FinAI":
         with st.chat_message("assistant"):
             if not finance_only(prompt):
                 answer = (
-                    "I’m focused on your expenses and personal finances, "
-                    "so I can’t help write code or modify apps. Ask me about "
-                    "your budget, transactions, savings, debt, or investing instead."
+                    "I’m focused on expense tracking and personal finance. "
+                    "I can’t write code or help with unrelated requests. "
+                    "Ask about expenses, budgeting, savings, debt, or investing."
                 )
                 st.markdown(answer)
+
             else:
                 parsed = parse_expenses(prompt)
 
@@ -673,15 +733,10 @@ elif page == "Ask FinAI":
                         "You can review or remove them in Transactions."
                     )
 
-                    with st.expander("Need to correct an entry?"):
-                        st.caption(
-                            "Open Transactions to delete an entry and add the "
-                            "corrected transaction."
-                        )
-
                     st.markdown(answer)
+
                 else:
-                    with st.spinner("Reviewing your budget…"):
+                    with st.spinner("Reviewing your finances…"):
                         try:
                             current_df = load_expenses(con, profile)
                             context = build_context(
@@ -690,6 +745,7 @@ elif page == "Ask FinAI":
                                 currency,
                                 goal,
                             )
+
                             answer = answer_finance(
                                 prompt,
                                 context,
@@ -697,14 +753,14 @@ elif page == "Ask FinAI":
                                 api_key,
                             )
                             st.markdown(answer)
-                        except Exception as exc:
+
+                        except Exception:
                             answer = (
-                                "I couldn’t reach the finance assistant right now. "
-                                "Your saved ledger is safe; check your API key "
-                                "and try again."
+                                "I couldn’t reach the finance assistant. "
+                                "Your saved transactions are safe. Check the "
+                                "API key and try again."
                             )
                             st.error(answer)
-                            st.caption(str(exc))
 
             save_message(con, profile, "assistant", answer)
             con.commit()
@@ -716,23 +772,23 @@ else:
     st.subheader("Local memory")
     st.write(
         "Transactions, preferences, and chat history are stored in a SQLite "
-        "database on this device. The Gemini key is kept only in the current "
-        "Streamlit session and is not written to the database."
+        "database on this device. The Gemini API key is kept only in the "
+        "current Streamlit session and is not saved in the database."
     )
     st.code(str(DB_PATH), language=None)
 
     st.subheader("Finance assistant boundaries")
     st.write(
-        "FinAI captures expense entries and answers personal finance questions. "
-        "Requests to write code, build or modify apps, or handle unrelated tasks "
-        "receive a brief redirect."
+        "FinAI records expenses and answers personal finance questions. "
+        "It refuses requests to write code, modify software, or handle "
+        "unrelated tasks."
     )
 
     st.subheader("Your data")
     st.write(
         f"This profile has {len(df)} transaction(s) and "
         f"{len(get_messages(con, profile))} chat message(s). "
-        "Use Clear my data in the sidebar to erase both."
+        "Use Clear my data in the sidebar to erase your transactions and chat."
     )
 
 con.close()
